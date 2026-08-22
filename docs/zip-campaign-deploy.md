@@ -15,9 +15,14 @@ ZIP-specific overlay and order of operations.
    comment + messaging webhooks. See setup.md. Connect the same professional
    IG account the reels post from.
 2. **Resend** account (dashboard login emails) — or SMTP via `EMAIL_SERVER`.
-3. **Vercel**: deploy this repo (branch `zip-dynamic-link`), build command is
-   already `vercel-build` (runs `prisma migrate deploy`, which applies the
-   `20260822160000_zip_dynamic_link` migration automatically).
+3. **Vercel**: deploy this repo (branch `zip-dynamic-link` or `main` after
+   merge). `vercel-build` only runs `prisma generate && next build` — migrations
+   are **not** applied during the Vercel build (Railway public Postgres often
+   fails from Vercel's build network). After Postgres exists, run once from your
+   machine (use Railway's `DATABASE_PUBLIC_URL`):
+   ```bash
+   DATABASE_URL='postgresql://…proxy.rlwy.net…/railway?sslmode=require' npm run db:migrate
+   ```
 4. **Railway**: Postgres + Redis + the worker (`npm run worker`), same env as
    the web app.
 5. Prove a vanilla static campaign end to end first: campaign with keyword

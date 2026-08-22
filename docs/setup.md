@@ -60,20 +60,22 @@ Vercel runs outside Railway's private network, so if you give Vercel an internal
 
 ### Step 2: Migrate the production database
 
-Run once from your machine, using the public Postgres URL:
+Run once from your machine, using the public Postgres URL (append `?sslmode=require` if it is not already there):
 
 ```bash
-DATABASE_URL="postgresql://...proxy.rlwy.net.../railway" npm run db:migrate
+DATABASE_URL="postgresql://...proxy.rlwy.net.../railway?sslmode=require" npm run db:migrate
 ```
+
+Do this **before or right after** the first Vercel deploy. The Vercel build no longer runs `prisma migrate deploy` — only `prisma generate && next build` — because connecting to Railway Postgres from Vercel's build network is unreliable. Without this local migrate step, the app will deploy but the database will have no tables.
 
 ### Step 3: Vercel (web app, and your domain)
 
 1. Create a Vercel account and Add New Project, importing your fork. It auto-detects Next.js.
 2. Under the project's Settings, then Environment Variables, add every variable from the [table below](#environment-variables). Use these values:
    - `NEXTAUTH_URL`: your Vercel domain, for example `https://your-app.vercel.app`. This is the free domain Vercel assigns on deploy.
-   - `DATABASE_URL` and `REDIS_URL`: the public Railway URLs (`DATABASE_PUBLIC_URL` and `REDIS_PUBLIC_URL` from Railway).
+   - `DATABASE_URL` and `REDIS_URL`: the public Railway URLs (`DATABASE_PUBLIC_URL` and `REDIS_PUBLIC_URL` from Railway). Prefer appending `?sslmode=require` on the Postgres URL.
    - `ENCRYPTION_KEY`: the exact same value as on the worker.
-3. Deploy. The build runs `prisma generate` before `next build`, so the Prisma client is generated even though it is gitignored.
+3. Deploy. The build runs `prisma generate` before `next build`, so the Prisma client is generated even though it is gitignored. Migrations are applied in Step 2, not during this build.
 4. The daily token-refresh cron is wired up in `vercel.json`.
 
 Note on crons: Vercel's free plan allows each cron to run at most once per day. The repo's crons are set to daily for that reason. The comment polling reconciler does not use a Vercel cron; it runs inside the Railway worker on its own interval, so the free plan is not a constraint there.
