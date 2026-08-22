@@ -25,7 +25,7 @@ import {
 } from "@/lib/import-queue";
 
 type TriggerScope = "specific" | "any" | "next";
-type MatchMode = "specific" | "any";
+type MatchMode = "specific" | "any" | "zip";
 
 interface LoadedCampaign {
   id: string;
@@ -53,6 +53,9 @@ interface LoadedCampaign {
   publicReplyMessages: string[];
   isActive: boolean;
   instagramAccountId: string;
+  zipMatch?: boolean;
+  dynamicLinkApiUrl?: string | null;
+  noYardMessage?: string | null;
   trackedLinks?: { destinationUrl: string; label?: string | null }[];
 }
 
@@ -158,6 +161,8 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
   const [matchMode, setMatchMode] = useState<MatchMode>("specific");
   const [keywordText, setKeywordText] = useState("");
   const [dmTriggerEnabled, setDmTriggerEnabled] = useState(false);
+  const [dynamicLinkApiUrl, setDynamicLinkApiUrl] = useState("");
+  const [noYardMessage, setNoYardMessage] = useState("");
 
   const [publicReplyEnabled, setPublicReplyEnabled] = useState(false);
   const [publicReplyMessages, setPublicReplyMessages] = useState<string[]>([""]);
@@ -256,8 +261,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
         );
         setPostId(c.postId);
         setPostUrl(c.postUrl);
-        setMatchMode(c.matchAnyWord ? "any" : "specific");
+        setMatchMode(c.zipMatch ? "zip" : c.matchAnyWord ? "any" : "specific");
         setKeywordText(c.keywords.join(", "));
+        setDynamicLinkApiUrl(c.dynamicLinkApiUrl ?? "");
+        setNoYardMessage(c.noYardMessage ?? "");
         setDmTriggerEnabled(c.dmTriggerEnabled ?? false);
         setPublicReplyEnabled(c.publicReplyEnabled);
         setPublicReplyMessages(
@@ -405,7 +412,10 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
       matchAnyPost: triggerScope === "any",
       pendingNextReel: triggerScope === "next",
       matchAnyWord: matchMode === "any",
-      keywords: matchMode === "any" ? [] : keywords,
+      keywords: matchMode === "specific" ? keywords : [],
+      zipMatch: matchMode === "zip",
+      dynamicLinkApiUrl: matchMode === "zip" ? dynamicLinkApiUrl.trim() : "",
+      noYardMessage: matchMode === "zip" ? noYardMessage.trim() || null : null,
       dmTriggerEnabled,
       dmMessage,
       openingDmEnabled,
@@ -722,10 +732,43 @@ export default function CampaignBuilder({ mode, campaignId }: CampaignBuilderPro
           >
             any word
           </Radio>
+          <Radio
+            checked={matchMode === "zip"}
+            onSelect={() => setMatchMode("zip")}
+          >
+            a US ZIP code (dynamic link)
+          </Radio>
+          {matchMode === "zip" && (
+            <div className="space-y-2">
+              <input
+                value={dynamicLinkApiUrl}
+                onChange={(e) => setDynamicLinkApiUrl(e.target.value)}
+                placeholder="Dynamic link API URL (POST, bearer secret)"
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+              />
+              <textarea
+                value={noYardMessage}
+                onChange={(e) => setNoYardMessage(e.target.value)}
+                placeholder="Fallback DM when the API returns no_yard (only your static link buttons are attached)"
+                rows={3}
+                className="w-full rounded-lg border border-border bg-surface px-3 py-2 text-sm text-foreground placeholder:text-zinc-500 focus:border-accent/40 focus:outline-none"
+              />
+              <p className="text-xs text-muted">
+                The commented ZIP is POSTed to the API, which returns a
+                personalized link sent as the first DM button. Copy supports{" "}
+                {"{username} {zip} {partCount} {totalWorth} {yardName} {yardCity}"}.
+                Requires DYNAMIC_LINK_API_SECRET in the worker env.
+              </p>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2.5">
             <span className="text-sm text-foreground">
               also reply when someone DMs{" "}
-              {matchMode === "any" ? "anything" : "these words"}
+              {matchMode === "any"
+                ? "anything"
+                : matchMode === "zip"
+                  ? "a ZIP code"
+                  : "these words"}
             </span>
             <Toggle
               on={dmTriggerEnabled}

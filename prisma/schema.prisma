@@ -200,6 +200,14 @@ model Automation {
   publicReplyMessages String[] @default([])
   isActive       Boolean @default(true)
   wholeWordMatch Boolean @default(true)
+  // ZIP campaign mode: instead of fixed keywords, match any US 5-digit ZIP in
+  // the comment, then resolve the primary DM button per commenter by POSTing
+  // the ZIP to dynamicLinkApiUrl (bearer-authed with DYNAMIC_LINK_API_SECRET).
+  // The API's "no_yard" answer swaps the DM copy for noYardMessage and drops
+  // the dynamic button, leaving only this campaign's static tracked links.
+  zipMatch          Boolean @default(false)
+  dynamicLinkApiUrl String?
+  noYardMessage     String?
   reportShareSlug    String? @unique
   reportShareEnabled Boolean @default(true)
 

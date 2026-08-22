@@ -16,6 +16,23 @@ ManyChat does this and charges a monthly fee. OpenReply is the same core feature
 
 > If this saves you a subscription or a weekend of building, a star on the repo genuinely helps other people find it.
 
+## Fork addition: ZIP campaigns with dynamic links
+
+This fork adds a third match mode next to keywords/any-word: **a US ZIP code**.
+The campaign matches any comment containing a 5-digit ZIP, POSTs
+`{ zip, igUsername, commentId }` to the campaign's **Dynamic link API URL**
+(bearer-authed with `DYNAMIC_LINK_API_SECRET`), and DMs the returned
+personalized link as the first button — for Partscout, a pick sheet of parts at
+the commenter's nearest junkyard. The campaign's static tracked links (e.g. a
+newsletter) ride along as extra buttons. An API answer of `no_yard` sends the
+campaign's fallback copy with only the static buttons; API failures throw so
+BullMQ's normal retry/backoff handles them. DM copy supports `{username}`
+`{zip}` `{partCount}` `{totalWorth}` `{yardName}` `{yardCity}`. Works with the
+follow gate: the ZIP is recovered from the comment log after the follow check.
+Touched: `lib/utils/zip-matcher.ts`, `lib/queue/zip-reveal.ts`,
+`lib/queue/dm-worker.ts`, the campaign builder, and one migration
+(`20260822160000_zip_dynamic_link`).
+
 ## Why this exists
 
 Comment-to-DM is one feature, but every tool that offers it wants a recurring subscription for it. The actual work is a webhook, a keyword match, and one API call to Meta. That does not need to cost anything to run for a single account.

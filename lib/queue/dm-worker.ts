@@ -27,6 +27,8 @@ import {
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
+import { extractUsZip, matchZip } from "@/lib/utils/zip-matcher";
+import { resolveZipReveal, type ZipReveal } from "@/lib/queue/zip-reveal";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
   releaseWorkspaceDMReservation,
@@ -224,14 +226,18 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
   });
 
   for (const automation of automations) {
-    // "Any word" campaigns fire on every comment; otherwise require a keyword hit.
-    const matchResult = automation.matchAnyWord
-      ? { matched: true, matchedKeyword: null }
-      : matchKeywords(
-          commentText,
-          automation.keywords,
-          automation.wholeWordMatch
-        );
+    // ZIP campaigns fire on any US ZIP in the comment (the ZIP becomes the
+    // matched keyword); "any word" campaigns fire on every comment; otherwise
+    // require a keyword hit.
+    const matchResult = automation.zipMatch
+      ? matchZip(commentText)
+      : automation.matchAnyWord
+        ? { matched: true, matchedKeyword: null }
+        : matchKeywords(
+            commentText,
+            automation.keywords,
+            automation.wholeWordMatch
+          );
 
     if (!matchResult.matched) {
       continue;
@@ -572,68 +578,86 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           automation.followPromptButtonLabel || "i'm following",
           `followcheck:${automation.id}`
         );
-      } else if (automation.trackedLinks.length > 0) {
-        // Try button template first; if Meta rejects it, fall back to inline links.
-        const bodyText =
-          renderMessageWithoutLink({
-            message: automation.dmMessage,
-            commenterName,
-          }) || "Here's your link:";
-        const buttons = buildLinkButtons(
-          automation.trackedLinks,
-          automation.linkButtonLabel
-        );
+      } else {
+        // ZIP campaigns resolve their reveal per commenter: the matched ZIP is
+        // exchanged for a personalized link (or the no-yard fallback copy)
+        // before anything is sent. A thrown resolution error lands in the
+        // catch below like any send failure, so BullMQ retries it.
+        const reveal: ZipReveal =
+          automation.zipMatch && automation.dynamicLinkApiUrl
+            ? await resolveZipReveal(automation, matchResult.matchedKeyword, {
+                igUsername: commenterName ?? null,
+                commentId,
+              })
+            : {
+                dmMessage: automation.dmMessage,
+                linkButtonLabel: automation.linkButtonLabel,
+                trackedLinks: automation.trackedLinks,
+              };
 
-        try {
-          await sendPrivateReplyWithLinkButton(
-            accessToken,
-            automation.instagramAccount.instagramId,
-            commentId,
-            bodyText,
-            buttons
+        if (reveal.trackedLinks.length > 0) {
+          // Try button template first; if Meta rejects it, fall back to inline links.
+          const bodyText =
+            renderMessageWithoutLink({
+              message: reveal.dmMessage,
+              commenterName,
+            }) || "Here's your link:";
+          const buttons = buildLinkButtons(
+            reveal.trackedLinks,
+            reveal.linkButtonLabel
           );
-        } catch (buttonError) {
-          // Only a template rejection is worth retrying as text. Anything else
-          // (closed window, comment already replied to) fails the same way and
-          // would replace the real error with a misleading one.
-          if (!isTemplateRejection(buttonError)) throw buttonError;
 
-          console.log(
-            "[DM Worker] Button template rejected, falling back to inline link:",
-            formatError(buttonError)
-          );
-          const fallbackMessage = buildInlineLinkFallback(
-            automation.dmMessage,
-            commenterName,
-            automation.trackedLinks,
-            bodyText
-          );
           try {
-            await sendPrivateReply(
+            await sendPrivateReplyWithLinkButton(
               accessToken,
               automation.instagramAccount.instagramId,
               commentId,
-              fallbackMessage
+              bodyText,
+              buttons
             );
-          } catch {
-            // The first attempt consumed the comment's single private reply, so
-            // this one reports "invalid for a private reply" no matter what the
-            // underlying problem was. Surface the original rejection instead.
-            throw buttonError;
+          } catch (buttonError) {
+            // Only a template rejection is worth retrying as text. Anything else
+            // (closed window, comment already replied to) fails the same way and
+            // would replace the real error with a misleading one.
+            if (!isTemplateRejection(buttonError)) throw buttonError;
+
+            console.log(
+              "[DM Worker] Button template rejected, falling back to inline link:",
+              formatError(buttonError)
+            );
+            const fallbackMessage = buildInlineLinkFallback(
+              reveal.dmMessage,
+              commenterName,
+              reveal.trackedLinks,
+              bodyText
+            );
+            try {
+              await sendPrivateReply(
+                accessToken,
+                automation.instagramAccount.instagramId,
+                commentId,
+                fallbackMessage
+              );
+            } catch {
+              // The first attempt consumed the comment's single private reply, so
+              // this one reports "invalid for a private reply" no matter what the
+              // underlying problem was. Surface the original rejection instead.
+              throw buttonError;
+            }
           }
+        } else {
+          const dmMessage = renderMessageWithTracking({
+            message: reveal.dmMessage,
+            commenterName,
+            trackedLinks: reveal.trackedLinks,
+          });
+          await sendPrivateReply(
+            accessToken,
+            automation.instagramAccount.instagramId,
+            commentId,
+            dmMessage
+          );
         }
-      } else {
-        const dmMessage = renderMessageWithTracking({
-          message: automation.dmMessage,
-          commenterName,
-          trackedLinks: automation.trackedLinks,
-        });
-        await sendPrivateReply(
-          accessToken,
-          automation.instagramAccount.instagramId,
-          commentId,
-          dmMessage
-        );
       }
 
       await prisma.dmLog.update({
@@ -795,9 +819,34 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
   }
 
   try {
+    // ZIP campaigns: the reveal content depends on the ZIP the user commented,
+    // which the comment leg stored as DmLog.matchedKeyword (with the raw text
+    // as a backstop). Unrecoverable ZIPs get the no-yard fallback from
+    // resolveZipReveal rather than silence.
+    let revealAutomation: RevealAutomation = automation;
+    if (automation.zipMatch && automation.dynamicLinkApiUrl) {
+      const zipLog = await prisma.dmLog.findFirst({
+        where: {
+          automationId: automation.id,
+          commenterId: userId,
+          matchedKeyword: { not: null },
+        },
+        orderBy: { createdAt: "desc" },
+        select: { matchedKeyword: true, commentText: true },
+      });
+      const zip =
+        zipLog?.matchedKeyword && /^\d{5}$/.test(zipLog.matchedKeyword)
+          ? zipLog.matchedKeyword
+          : extractUsZip(zipLog?.commentText ?? "");
+      const reveal = await resolveZipReveal(automation, zip, {
+        igUsername: commenterName,
+      });
+      revealAutomation = { ...automation, ...reveal };
+    }
+
     await sendRevealDirectMessage(
       accessToken,
-      automation,
+      revealAutomation,
       userId,
       commenterName,
       "postback"
@@ -958,13 +1007,15 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
   const dedupeId = `dm:${messageId}`;
 
   for (const automation of automations) {
-    const matchResult = automation.matchAnyWord
-      ? { matched: true, matchedKeyword: null }
-      : matchKeywords(
-          messageText,
-          automation.keywords,
-          automation.wholeWordMatch
-        );
+    const matchResult = automation.zipMatch
+      ? matchZip(messageText)
+      : automation.matchAnyWord
+        ? { matched: true, matchedKeyword: null }
+        : matchKeywords(
+            messageText,
+            automation.keywords,
+            automation.wholeWordMatch
+          );
 
     if (!matchResult.matched) continue;
 
@@ -1101,9 +1152,21 @@ async function processMessage(job: Job<ProcessMessageJob>): Promise<void> {
           `followcheck:${automation.id}`
         );
       } else {
+        // ZIP campaigns: the sender typed the ZIP in the DM itself, so it is
+        // the matched keyword — no log lookup needed.
+        let revealAutomation: RevealAutomation = automation;
+        if (automation.zipMatch && automation.dynamicLinkApiUrl) {
+          const reveal = await resolveZipReveal(
+            automation,
+            matchResult.matchedKeyword,
+            { igUsername: commenterName }
+          );
+          revealAutomation = { ...automation, ...reveal };
+        }
+
         await sendRevealDirectMessage(
           accessToken,
-          automation,
+          revealAutomation,
           senderId,
           commenterName,
           "message trigger"

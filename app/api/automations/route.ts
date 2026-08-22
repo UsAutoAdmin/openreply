@@ -60,14 +60,22 @@ const createAutomationSchema = z
     secondaryButtonLabel: z.string().max(20).optional().nullable(),
     isActive: z.boolean().optional().default(true),
     wholeWordMatch: z.boolean().optional().default(true),
+    // ZIP campaign mode: match any US ZIP in the comment and (optionally)
+    // resolve the primary DM link per commenter through an external API.
+    zipMatch: z.boolean().optional().default(false),
+    dynamicLinkApiUrl: z
+      .union([z.string().url(), z.literal("")])
+      .optional()
+      .nullable(),
+    noYardMessage: z.string().max(1000).optional().nullable(),
   })
   // A campaign must target a specific post, any post, or the next reel.
   .refine(
     (d) => d.matchAnyPost || d.pendingNextReel || Boolean(d.postId),
     { message: "Choose which post(s) trigger the campaign", path: ["postId"] }
   )
-  // And it must match either specific words or any word.
-  .refine((d) => d.matchAnyWord || d.keywords.length >= 1, {
+  // And it must match specific words, any word, or any ZIP code.
+  .refine((d) => d.matchAnyWord || d.zipMatch || d.keywords.length >= 1, {
     message: "Add at least one keyword, or match any word",
     path: ["keywords"],
   })
@@ -106,6 +114,12 @@ const updateAutomationSchema = z.object({
   publicReplyMessages: z.array(z.string().max(1000)).max(10).optional(),
   isActive: z.boolean().optional(),
   wholeWordMatch: z.boolean().optional(),
+  zipMatch: z.boolean().optional(),
+  dynamicLinkApiUrl: z
+    .union([z.string().url(), z.literal("")])
+    .optional()
+    .nullable(),
+  noYardMessage: z.string().max(1000).optional().nullable(),
   reportShareEnabled: z.boolean().optional(),
   // Empty string clears the tracked link; a URL updates/creates it; undefined
   // leaves it unchanged.
@@ -392,7 +406,7 @@ export async function POST(request: NextRequest) {
       postUrl: isSpecificPost ? parsed.data.postUrl : null,
       pendingNextReel,
       matchAnyPost,
-      keywords: matchAnyWord ? [] : parsed.data.keywords,
+      keywords: matchAnyWord || parsed.data.zipMatch ? [] : parsed.data.keywords,
       matchAnyWord,
       dmTriggerEnabled: parsed.data.dmTriggerEnabled,
       dmMessage: parsed.data.dmMessage,
@@ -427,6 +441,13 @@ export async function POST(request: NextRequest) {
         : null,
       isActive: parsed.data.isActive,
       wholeWordMatch: parsed.data.wholeWordMatch,
+      zipMatch: parsed.data.zipMatch,
+      dynamicLinkApiUrl: parsed.data.zipMatch
+        ? parsed.data.dynamicLinkApiUrl || null
+        : null,
+      noYardMessage: parsed.data.zipMatch
+        ? parsed.data.noYardMessage || null
+        : null,
       workspaceId,
       instagramAccountId: instagramAccount.id,
       reportShareSlug: generateReportShareSlug(),
@@ -506,6 +527,15 @@ export async function PATCH(request: NextRequest) {
   // Keep dependent fields consistent: any-word clears keywords; a disabled
   // opening DM clears its message and button.
   if (automationData.matchAnyWord === true) automationData.keywords = [];
+  // ZIP mode: "" clears the dynamic API URL; turning ZIP mode off clears both
+  // ZIP-only fields.
+  if (automationData.dynamicLinkApiUrl === "") {
+    automationData.dynamicLinkApiUrl = null;
+  }
+  if (automationData.zipMatch === false) {
+    automationData.dynamicLinkApiUrl = null;
+    automationData.noYardMessage = null;
+  }
   if (automationData.openingDmEnabled === false) {
     automationData.openingDmMessage = null;
     automationData.openingDmButtonLabel = null;

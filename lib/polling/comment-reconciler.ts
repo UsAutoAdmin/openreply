@@ -35,6 +35,7 @@ import {
 } from "@/lib/meta/client";
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
+import { matchZip } from "@/lib/utils/zip-matcher";
 
 // Only consider comments from the last few days — older ones are outside
 // Instagram's private-reply window anyway, so a DM to them would just fail.
@@ -70,6 +71,7 @@ export async function reconcileComments(): Promise<void> {
       postId: true,
       matchAnyPost: true,
       matchAnyWord: true,
+      zipMatch: true,
       keywords: true,
       wholeWordMatch: true,
       publicReplyEnabled: true,
@@ -110,6 +112,7 @@ async function sweepCampaign(
     postId: string | null;
     matchAnyPost: boolean;
     matchAnyWord: boolean;
+    zipMatch: boolean;
     keywords: string[];
     wholeWordMatch: boolean;
     publicReplyEnabled: boolean;
@@ -182,10 +185,12 @@ async function sweepCampaign(
       const authorId = c.from?.id;
       if (!authorId || authorId === account.instagramId) return false;
 
-      const matched = automation.matchAnyWord
-        ? true
-        : matchKeywords(c.text ?? "", automation.keywords, automation.wholeWordMatch)
-            .matched;
+      const matched = automation.zipMatch
+        ? matchZip(c.text ?? "").matched
+        : automation.matchAnyWord
+          ? true
+          : matchKeywords(c.text ?? "", automation.keywords, automation.wholeWordMatch)
+              .matched;
       if (!matched) return false;
       stat.matched += 1;
 
