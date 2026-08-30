@@ -14,8 +14,11 @@ vi.mock("@/lib/db/client", () => ({ prisma: mockPrisma }));
 import {
   fetchDynamicLink,
   renderZipFields,
+  renderZipPublicReply,
   resolveZipReveal,
   DEFAULT_NO_YARD_MESSAGE,
+  DEFAULT_ZIP_PUBLIC_REPLY_OK,
+  DEFAULT_ZIP_PUBLIC_REPLY_NO_YARD,
 } from "@/lib/queue/zip-reveal";
 
 const automation = {
@@ -140,6 +143,8 @@ describe("resolveZipReveal", () => {
     expect(reveal.trackedLinks.map((l) => l.slug)).toEqual(["dyn1", "news1"]);
     expect(reveal.linkButtonLabel).toBe("Open my pick sheet");
     expect(reveal.dmMessage).toContain("42 parts worth $4,820");
+    expect(reveal.status).toBe("ok");
+    expect(reveal.result?.yardName).toBe("Pull-A-Part");
     expect(mockPrisma.trackedLink.create).toHaveBeenCalledOnce();
   });
 
@@ -169,6 +174,7 @@ describe("resolveZipReveal", () => {
 
     expect(reveal.trackedLinks).toEqual(automation.trackedLinks);
     expect(reveal.linkButtonLabel).toBeNull();
+    expect(reveal.status).toBe("no_yard");
     expect(reveal.dmMessage).toBe(
       DEFAULT_NO_YARD_MESSAGE.replace(/\{zip\}/gi, "59901")
     );
@@ -197,5 +203,38 @@ describe("resolveZipReveal", () => {
       { igUsername: "gearhead" }
     );
     expect(reveal.dmMessage).toBe("sorry {username}, nothing near 59901 yet");
+  });
+});
+
+describe("renderZipPublicReply", () => {
+  it("names the yard on ok", () => {
+    const text = renderZipPublicReply(
+      {
+        dmMessage: "x",
+        linkButtonLabel: "Open",
+        trackedLinks: [],
+        status: "ok",
+        zip: "30301",
+        result: okApiResult,
+      },
+      []
+    );
+    expect(text).toBe(
+      DEFAULT_ZIP_PUBLIC_REPLY_OK.replace("{yardName}", "Pull-A-Part")
+    );
+  });
+
+  it("uses the no-yard public copy", () => {
+    const text = renderZipPublicReply(
+      {
+        dmMessage: "x",
+        linkButtonLabel: null,
+        trackedLinks: [],
+        status: "no_yard",
+        zip: "59901",
+      },
+      ["custom ok {yardName}"]
+    );
+    expect(text).toBe(DEFAULT_ZIP_PUBLIC_REPLY_NO_YARD);
   });
 });

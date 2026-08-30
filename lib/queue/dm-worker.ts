@@ -28,7 +28,7 @@ import {
 import { decryptToken } from "@/lib/meta/oauth";
 import { matchKeywords } from "@/lib/utils/keyword-matcher";
 import { extractUsZip, matchZip } from "@/lib/utils/zip-matcher";
-import { resolveZipReveal, type ZipReveal } from "@/lib/queue/zip-reveal";
+import { resolveZipReveal, renderZipPublicReply, type ZipReveal } from "@/lib/queue/zip-reveal";
 import { reserveDMSlot } from "@/lib/utils/rate-limiter";
 import {
   releaseWorkspaceDMReservation,
@@ -51,6 +51,72 @@ function formatError(error: unknown): string {
     return error.message;
   }
   return "Unknown error";
+}
+
+/**
+ * ZIP campaigns: public reply goes out after the pick-sheet DM so we can name
+ * the yard (or say we couldn't find one). Idempotent via publicReplySentAt on
+ * the original comment's DmLog row.
+ */
+async function sendZipPublicReplyAfterReveal(input: {
+  accessToken: string;
+  automation: {
+    id: string;
+    publicReplyEnabled: boolean;
+    publicReplyMessages: string[];
+    publicReplyMessage: string | null;
+  };
+  commentId: string;
+  reveal: ZipReveal;
+}): Promise<void> {
+  const { accessToken, automation, commentId, reveal } = input;
+  if (!automation.publicReplyEnabled) return;
+  // Synthetic postback log ids are not Instagram comment ids.
+  if (!commentId || commentId.startsWith("reveal:")) return;
+
+  const existing = await prisma.dmLog.findUnique({
+    where: {
+      automationId_commentId: {
+        automationId: automation.id,
+        commentId,
+      },
+    },
+    select: { publicReplySentAt: true },
+  });
+  if (existing?.publicReplySentAt) return;
+
+  const replyPool =
+    automation.publicReplyMessages.length > 0
+      ? automation.publicReplyMessages
+      : automation.publicReplyMessage
+        ? [automation.publicReplyMessage]
+        : [];
+
+  const text = renderZipPublicReply(reveal, replyPool);
+  if (!text.trim()) return;
+
+  try {
+    await sendCommentReply(accessToken, commentId, text);
+    await prisma.dmLog.update({
+      where: {
+        automationId_commentId: { automationId: automation.id, commentId },
+      },
+      data: { publicReplySentAt: new Date(), publicReplyError: null },
+    });
+  } catch (error) {
+    console.error(
+      "[DM Worker] ZIP public comment reply failed:",
+      formatError(error)
+    );
+    await prisma.dmLog
+      .update({
+        where: {
+          automationId_commentId: { automationId: automation.id, commentId },
+        },
+        data: { publicReplyError: formatError(error) },
+      })
+      .catch(() => {});
+  }
 }
 
 // Meta rejections that a plain-text retry cannot fix: the send was refused for
@@ -358,6 +424,9 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
     // Public reply leg — decoupled from the DM and posted first so a DM failure
     // (e.g. a non-follower whose messaging is restricted) never suppresses it.
     // Idempotent across retries via publicReplySentAt.
+    //
+    // ZIP campaigns wait until after the pick-sheet DM so the reply can name
+    // the yard (or apologize when none is near). See sendZipPublicReplyAfterReveal.
     const replyPool =
       automation.publicReplyMessages.length > 0
         ? automation.publicReplyMessages
@@ -365,6 +434,7 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
           ? [automation.publicReplyMessage]
           : [];
     if (
+      !automation.zipMatch &&
       automation.publicReplyEnabled &&
       replyPool.length > 0 &&
       !existingLog?.publicReplySentAt
@@ -583,17 +653,18 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
         // exchanged for a personalized link (or the no-yard fallback copy)
         // before anything is sent. A thrown resolution error lands in the
         // catch below like any send failure, so BullMQ retries it.
-        const reveal: ZipReveal =
+        const zipReveal: ZipReveal | null =
           automation.zipMatch && automation.dynamicLinkApiUrl
             ? await resolveZipReveal(automation, matchResult.matchedKeyword, {
                 igUsername: commenterName ?? null,
                 commentId,
               })
-            : {
-                dmMessage: automation.dmMessage,
-                linkButtonLabel: automation.linkButtonLabel,
-                trackedLinks: automation.trackedLinks,
-              };
+            : null;
+        const reveal = zipReveal ?? {
+          dmMessage: automation.dmMessage,
+          linkButtonLabel: automation.linkButtonLabel,
+          trackedLinks: automation.trackedLinks,
+        };
 
         if (reveal.trackedLinks.length > 0) {
           // Try button template first; if Meta rejects it, fall back to inline links.
@@ -657,6 +728,15 @@ async function processComment(job: Job<ProcessCommentJob>): Promise<void> {
             commentId,
             dmMessage
           );
+        }
+
+        if (zipReveal) {
+          await sendZipPublicReplyAfterReveal({
+            accessToken,
+            automation,
+            commentId,
+            reveal: zipReveal,
+          });
         }
       }
 
@@ -824,6 +904,8 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
     // as a backstop). Unrecoverable ZIPs get the no-yard fallback from
     // resolveZipReveal rather than silence.
     let revealAutomation: RevealAutomation = automation;
+    let zipReveal: ZipReveal | null = null;
+    let originalCommentId: string | null = null;
     if (automation.zipMatch && automation.dynamicLinkApiUrl) {
       const zipLog = await prisma.dmLog.findFirst({
         where: {
@@ -832,16 +914,19 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
           matchedKeyword: { not: null },
         },
         orderBy: { createdAt: "desc" },
-        select: { matchedKeyword: true, commentText: true },
+        select: { matchedKeyword: true, commentText: true, commentId: true },
       });
       const zip =
         zipLog?.matchedKeyword && /^\d{5}$/.test(zipLog.matchedKeyword)
           ? zipLog.matchedKeyword
           : extractUsZip(zipLog?.commentText ?? "");
-      const reveal = await resolveZipReveal(automation, zip, {
+      if (zipLog?.commentId && !zipLog.commentId.startsWith("reveal:")) {
+        originalCommentId = zipLog.commentId;
+      }
+      zipReveal = await resolveZipReveal(automation, zip, {
         igUsername: commenterName,
       });
-      revealAutomation = { ...automation, ...reveal };
+      revealAutomation = { ...automation, ...zipReveal };
     }
 
     await sendRevealDirectMessage(
@@ -851,6 +936,15 @@ async function processPostback(job: Job<ProcessPostbackJob>): Promise<void> {
       commenterName,
       "postback"
     );
+
+    if (zipReveal && originalCommentId) {
+      await sendZipPublicReplyAfterReveal({
+        accessToken,
+        automation,
+        commentId: originalCommentId,
+        reveal: zipReveal,
+      });
+    }
     // Optional appreciation follow-up: once the link has been delivered, send a
     // short thank-you. It is scheduled as its own delayed job so it can go out
     // some minutes later (followUpDelayMinutes) rather than immediately. The

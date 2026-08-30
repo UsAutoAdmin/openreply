@@ -34,6 +34,14 @@ export const DEFAULT_NO_YARD_MESSAGE =
   "enough to build you a pick sheet yet. I'm adding yards all the time — " +
   "meanwhile the Junkyard News link below has the best flips each week.";
 
+/** Public comment reply after a successful ZIP pick-sheet DM. */
+export const DEFAULT_ZIP_PUBLIC_REPLY_OK =
+  'Just Dm\'d you the picksheet for your local {yardName}';
+
+/** Public comment reply when no yard is near enough. */
+export const DEFAULT_ZIP_PUBLIC_REPLY_NO_YARD =
+  "Hey, sorry I couldn't find a junkyard near you with online inventory";
+
 export async function fetchDynamicLink(
   apiUrl: string,
   input: { zip: string; igUsername: string; commentId?: string }
@@ -109,6 +117,9 @@ export interface ZipReveal {
   dmMessage: string;
   linkButtonLabel: string | null;
   trackedLinks: ZipTrackedLink[];
+  status: "ok" | "no_yard";
+  zip: string | null;
+  result?: DynamicLinkApiResult;
 }
 
 /**
@@ -161,6 +172,9 @@ export async function resolveZipReveal(
     ),
     linkButtonLabel: null,
     trackedLinks: automation.trackedLinks,
+    status: "no_yard",
+    zip,
+    result,
   });
 
   if (!zip || !automation.dynamicLinkApiUrl) {
@@ -184,5 +198,24 @@ export async function resolveZipReveal(
     dmMessage: renderZipFields(automation.dmMessage, zip, result),
     linkButtonLabel: automation.linkButtonLabel || "Open my pick sheet",
     trackedLinks: [dynamicLink, ...automation.trackedLinks],
+    status: "ok",
+    zip,
+    result,
   };
+}
+
+/** Build the public comment reply for a ZIP reveal (after the DM is sent). */
+export function renderZipPublicReply(
+  reveal: ZipReveal,
+  publicReplyMessages: string[]
+): string {
+  if (reveal.status === "no_yard") {
+    return renderZipFields(DEFAULT_ZIP_PUBLIC_REPLY_NO_YARD, reveal.zip, reveal.result);
+  }
+  const custom = publicReplyMessages.map((m) => m.trim()).find(Boolean);
+  return renderZipFields(
+    custom || DEFAULT_ZIP_PUBLIC_REPLY_OK,
+    reveal.zip,
+    reveal.result
+  );
 }

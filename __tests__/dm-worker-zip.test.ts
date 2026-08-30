@@ -72,6 +72,11 @@ vi.mock("@/lib/queue/client", () => ({
 }));
 vi.mock("@/lib/queue/zip-reveal", () => ({
   resolveZipReveal: mockResolveZipReveal,
+  renderZipPublicReply: vi.fn((reveal: { status: string; result?: { yardName?: string } }) =>
+    reveal.status === "no_yard"
+      ? "Hey, sorry I couldn't find a junkyard near you with online inventory"
+      : `Just Dm'd you the picksheet for your local ${reveal.result?.yardName ?? ""}`
+  ),
 }));
 
 vi.mock("bullmq", () => {
@@ -130,6 +135,15 @@ const resolvedOkReveal = {
     { slug: "dyn1", label: "Pick sheet", destinationUrl: "https://share.example/tok" },
     newsletterLink,
   ],
+  status: "ok" as const,
+  zip: "30301",
+  result: {
+    status: "ok" as const,
+    shareUrl: "https://share.example/tok",
+    partCount: 42,
+    yardName: "Pull-A-Part",
+    yardCity: "Atlanta",
+  },
 };
 
 function getProcessor() {
