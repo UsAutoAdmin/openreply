@@ -7,11 +7,28 @@ import { ensureWorkspaceForUser, getPrimaryWorkspace } from "@/lib/workspace";
 
 type AdapterPrismaClient = Parameters<typeof PrismaAdapter>[0];
 
-const emailFrom = process.env.EMAIL_FROM ?? "OpenReply <login@example.com>";
+function resolveEmailFrom(): string {
+  const raw = (process.env.EMAIL_FROM ?? "").trim();
+  // Resend rejects example.com / unverified domains with a generic Auth.js
+  // "Configuration" error. Fall back to Resend's test sender so login works
+  // for the account that owns the API key until a real domain is verified.
+  if (!raw || /@example\.com>/i.test(raw) || /YOUR_VERIFIED_DOMAIN/i.test(raw)) {
+    return "OpenReply <beth.t@example.com>";
+  }
+  return raw;
+}
+
+const emailFrom = resolveEmailFrom();
 // Setting EMAIL_SERVER switches magic links to your own SMTP server, for
 // self-hosters who do not want a third-party mail service. Resend stays the
 // default, so an existing deployment is unaffected.
 const smtpServer = process.env.EMAIL_SERVER;
+const resendApiKey =
+  process.env.AUTH_RESEND_KEY?.trim() ||
+  process.env.RESEND_API_KEY?.trim() ||
+  "";
+const authSecret =
+  process.env.AUTH_SECRET?.trim() || process.env.NEXTAUTH_SECRET?.trim();
 
 /**
  * Provider id the login form has to sign in with. It differs per transport,
@@ -25,7 +42,7 @@ export const authConfig = {
     smtpServer
       ? Nodemailer({ server: smtpServer, from: emailFrom })
       : Resend({
-          apiKey: process.env.RESEND_API_KEY ?? "missing-resend-api-key",
+          apiKey: resendApiKey || "missing-resend-api-key",
           from: emailFrom,
         }),
   ],
@@ -52,7 +69,7 @@ export const authConfig = {
     strategy: "database",
   },
   trustHost: true,
-  secret: process.env.NEXTAUTH_SECRET,
+  secret: authSecret,
 } satisfies NextAuthConfig;
 
 export const { handlers, auth, signIn, signOut } = NextAuth(authConfig);
